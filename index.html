@@ -456,6 +456,45 @@ a{color:var(--hot);}
 .name-sheet h2{justify-content:center; text-align:center;}
 .name-quick-row .choice{min-width:64px; padding:9px 16px; font-size:15px;}
 
+/* ---------- ROUTE MAP (Leaflet) ---------- */
+.route-map-card{
+  background:#fff; border:2px solid var(--hot); border-radius:20px; padding:10px 10px 8px;
+  box-shadow:0 4px 0 #FFB9D5, 0 8px 16px rgba(255,77,148,.10); margin:0 0 14px;
+}
+.route-map-head{display:flex; align-items:center; gap:7px; margin:0 2px 8px; min-width:0;}
+.route-map-title{font-weight:800; font-size:13.5px; color:var(--hot); white-space:nowrap;}
+.rm-days{display:flex; gap:4px; margin-left:auto; background:#FFF0F6; border:1.5px solid var(--hot2); border-radius:999px; padding:2px;}
+.rm-day{
+  border:0; background:transparent; border-radius:999px; padding:4px 10px;
+  font-size:11.5px; font-weight:800; color:var(--muted);
+}
+.rm-day.active{background:linear-gradient(135deg,var(--hot),var(--hot2)); color:#fff; box-shadow:0 1px 0 var(--hot-deep);}
+.rm-toggle{
+  border:1.5px solid var(--line); background:#FFF9FC; color:var(--muted);
+  border-radius:999px; padding:4px 9px; font-size:11px; font-weight:800;
+}
+.route-map-body[hidden]{display:none !important;}
+.route-map{
+  width:100%; height:240px; border-radius:14px; overflow:hidden;
+  border:1.5px solid var(--hot2); background:#FFF0F6; position:relative; z-index:0;
+}
+.route-map-fallback{
+  display:flex; align-items:center; justify-content:center; text-align:center; padding:16px;
+  font-size:12.5px; font-weight:700; color:var(--muted); line-height:1.5; min-height:120px;
+}
+.route-map-note{margin:6px 3px 0; font-size:10.5px; font-weight:600; color:var(--muted); text-align:center;}
+.leaflet-container{font-family:'Pretendard', -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', sans-serif;}
+.leaflet-container a{color:var(--hot);}
+.rm-pin-wrap{background:none; border:0;}
+.rm-pin{
+  display:flex; align-items:center; justify-content:center; width:26px; height:26px; border-radius:50%;
+  background:linear-gradient(135deg,var(--hot),var(--hot2)); color:#fff; font-weight:800; font-size:12.5px;
+  border:2.5px solid #fff; box-shadow:0 2px 6px rgba(217,54,119,.45); line-height:1;
+}
+.rm-pin.plain{background:#fff; color:var(--hot); border-color:var(--hot2);}
+.leaflet-popup-content{font-weight:800; font-size:12.5px; color:var(--ink); margin:8px 12px;}
+.leaflet-popup-content-wrapper{border:2px solid var(--hot2); border-radius:12px;}
+
 /* ---------- WIDE ---------- */
 @media (min-width:700px){
   .tickets-grid{grid-template-columns:1fr 1fr;}
@@ -539,6 +578,20 @@ a{color:var(--hot);}
       <small>12.20–12.21 · 경주 1박2일</small>
     </h2>
     <p class="recent-edit" id="recent-edit" hidden></p>
+    <div class="route-map-card" id="route-map-card">
+      <div class="route-map-head">
+        <span class="route-map-title">🩷 전체 동선 지도</span>
+        <div class="rm-days" role="group" aria-label="지도에 볼 날짜 고르기">
+          <button class="rm-day active" type="button" data-day="1" aria-pressed="true">Day 1</button>
+          <button class="rm-day" type="button" data-day="2" aria-pressed="false">Day 2</button>
+        </div>
+        <button class="rm-toggle" id="route-map-toggle" type="button" aria-expanded="true" aria-controls="route-map-body">접기</button>
+      </div>
+      <div class="route-map-body" id="route-map-body">
+        <div class="route-map" id="route-map" role="img" aria-label="Day 1 전체 동선 지도"></div>
+        <p class="route-map-note" id="route-map-note">번호 순서대로 이어져 있어요 · 핀을 누르면 장소 이름이 보여요</p>
+      </div>
+    </div>
     <div class="days-grid" id="days"></div>
     <button class="ticket-hint" id="ticket-hint" type="button">
       <span class="th-emoji" aria-hidden="true">🚄</span>
@@ -655,6 +708,11 @@ a{color:var(--hot);}
     photoSig: '',
     busy: false,
     toastTimer: null,
+    rmDay: 1,
+    rmCollapsed: false,
+    rmMap: null,
+    rmLayer: null,
+    rmSig: '',
     nick: '',
     clientId: '',
     presence: {},
@@ -2185,7 +2243,179 @@ a{color:var(--hot);}
       }
     });
     if (tab === 'map') renderMap();
+    if (tab === 'route') {
+      renderRouteMap(true);
+      if (state.rmMap) setTimeout(function () { try { state.rmMap.invalidateSize(); } catch (e) {} }, 80);
+    }
     window.scrollTo(0, 0);
+  }
+
+  /* ---------- ROUTE MAP (루트 탭 상단 전체 동선 · Leaflet) ---------- */
+  var LEAFLET_CSS = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+  var LEAFLET_JS = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+  var RM_DAY_KEY = 'binchaennye_rm_day';
+  var RM_COLLAPSE_KEY = 'binchaennye_rm_collapsed';
+  var leafletPromise = null;
+
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+
+  function loadLeaflet() {
+    if (leafletPromise) return leafletPromise;
+    leafletPromise = new Promise(function (resolve) {
+      if (window.L && window.L.map) { resolve(window.L); return; }
+      var done = false;
+      function finish(ok) {
+        if (done) return;
+        done = true;
+        resolve(ok && window.L && window.L.map ? window.L : null);
+      }
+      try {
+        if (!document.querySelector('link[data-leaflet]')) {
+          var css = document.createElement('link');
+          css.rel = 'stylesheet';
+          css.href = LEAFLET_CSS;
+          css.setAttribute('data-leaflet', '1');
+          document.head.appendChild(css);
+        }
+        var s = document.createElement('script');
+        s.src = LEAFLET_JS;
+        s.async = true;
+        s.setAttribute('data-leaflet', '1');
+        s.onload = function () { finish(true); };
+        s.onerror = function () { finish(false); };
+        document.head.appendChild(s);
+        setTimeout(function () { finish(!!(window.L && window.L.map)); }, 8000);
+      } catch (e) {
+        finish(false);
+      }
+    });
+    return leafletPromise;
+  }
+
+  function routeMapSpots(day) {
+    return spotsOfDay(day).filter(hasCoords);
+  }
+
+  function routeMapSig(spots) {
+    return state.rmDay + '|' + spots.map(function (s) {
+      return s.id + ':' + Number(s.lat).toFixed(5) + ',' + Number(s.lng).toFixed(5);
+    }).join('>');
+  }
+
+  function syncRouteMapUi() {
+    Array.prototype.forEach.call(document.querySelectorAll('.rm-day'), function (b) {
+      var on = Number(b.getAttribute('data-day')) === state.rmDay;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    var body = $('route-map-body');
+    var tg = $('route-map-toggle');
+    if (body) body.hidden = !!state.rmCollapsed;
+    if (tg) {
+      tg.textContent = state.rmCollapsed ? '펼치기' : '접기';
+      tg.setAttribute('aria-expanded', state.rmCollapsed ? 'false' : 'true');
+    }
+    var box = $('route-map');
+    if (box) box.setAttribute('aria-label', 'Day ' + state.rmDay + ' 전체 동선 지도');
+  }
+
+  function showRouteMapFallback(msg) {
+    var box = $('route-map');
+    if (!box) return;
+    box.textContent = '';
+    box.appendChild(el('div', { class: 'route-map-fallback', text: msg }));
+  }
+
+  function initRouteMap(L) {
+    var box = $('route-map');
+    if (!box) return null;
+    var map = L.map(box, {
+      center: [35.84, 129.25], zoom: 11, zoomControl: true,
+      scrollWheelZoom: false, attributionControl: true
+    });
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19, minZoom: 6, attribution: '&copy; OpenStreetMap'
+    }).addTo(map);
+    state.rmMap = map;
+    state.rmLayer = L.layerGroup().addTo(map);
+    return map;
+  }
+
+  function drawRouteMap(L, spots) {
+    var map = state.rmMap;
+    if (!map || !state.rmLayer) return;
+    state.rmLayer.clearLayers();
+    var latlngs = [];
+    spots.forEach(function (s, i) {
+      var ll = [Number(s.lat), Number(s.lng)];
+      latlngs.push(ll);
+      var icon = L.divIcon({
+        className: 'rm-pin-wrap',
+        html: '<span class="rm-pin">' + (i + 1) + '</span>',
+        iconSize: [26, 26], iconAnchor: [13, 13], popupAnchor: [0, -15]
+      });
+      L.marker(ll, { icon: icon, title: s.name, alt: s.name, riseOnHover: true })
+        .addTo(state.rmLayer)
+        .bindPopup(el('div', { text: (i + 1) + '. ' + s.name }));
+    });
+    if (latlngs.length > 1) {
+      L.polyline(latlngs, {
+        color: '#FFFFFF', weight: 8, opacity: .9, lineCap: 'round', lineJoin: 'round'
+      }).addTo(state.rmLayer);
+      L.polyline(latlngs, {
+        color: '#FF4D94', weight: 4, opacity: .95, dashArray: '10 7', lineCap: 'round', lineJoin: 'round'
+      }).addTo(state.rmLayer);
+    }
+    if (latlngs.length) {
+      map.fitBounds(L.latLngBounds(latlngs), { padding: [26, 26], maxZoom: 15 });
+    }
+  }
+
+  function renderRouteMap(force) {
+    var box = $('route-map');
+    if (!box) return;
+    syncRouteMapUi();
+    if (state.rmCollapsed) return;
+    var spots = routeMapSpots(state.rmDay);
+    var note = $('route-map-note');
+    if (!state.loaded.spots) {
+      if (!state.rmMap) showRouteMapFallback('동선 지도를 준비 중이에요…');
+      return;
+    }
+    if (!spots.length) {
+      state.rmSig = '';
+      if (state.rmMap && state.rmLayer) state.rmLayer.clearLayers();
+      else showRouteMapFallback('아직 좌표가 있는 장소가 없어요.\n장소에 주소를 넣으면 지도에 순서대로 표시되는데요 🎀');
+      if (note) note.textContent = '좌표가 있는 장소가 생기면 동선이 그려져요';
+      return;
+    }
+    var sig = routeMapSig(spots);
+    if (!force && state.rmMap && sig === state.rmSig) {
+      state.rmMap.invalidateSize();
+      return;
+    }
+    loadLeaflet().then(function (L) {
+      if (state.rmCollapsed) return;
+      if (!L) {
+        showRouteMapFallback('지도를 불러오지 못했어요.\n인터넷 연결을 확인하고 새로고침해 주세요. 일정은 아래에서 그대로 볼 수 있어요.');
+        if (note) note.textContent = '지도만 잠시 쉬어가요 · 일정과 이동시간은 그대로예요';
+        return;
+      }
+      if (!state.rmMap || !state.rmMap.getContainer() || !document.body.contains(state.rmMap.getContainer())) {
+        state.rmMap = null;
+        state.rmLayer = null;
+        if (!initRouteMap(L)) return;
+      }
+      var cur = routeMapSpots(state.rmDay);
+      if (!cur.length) return;
+      drawRouteMap(L, cur);
+      state.rmSig = routeMapSig(cur);
+      if (note) {
+        note.textContent = 'Day ' + state.rmDay + ' · ' + cur.length + '곳을 번호 순서대로 이었어요' +
+          (cur.length < spotsOfDay(state.rmDay).length ? ' (좌표 없는 장소는 빠졌어요)' : '');
+      }
+    });
   }
 
   /* ---------- RENDER ALL ---------- */
@@ -2194,6 +2424,7 @@ a{color:var(--hot);}
     renderDays();
     renderMap();
     renderRecentEdit();
+    renderRouteMap();
   }
 
   var renderQueued = false;
@@ -2233,6 +2464,23 @@ a{color:var(--hot);}
     state.nick = readSavedNick();
     updateNickBadge();
     $('nick-btn').addEventListener('click', function () { openNameModal(false); });
+
+    state.rmDay = lsGet(RM_DAY_KEY) === '2' ? 2 : 1;
+    state.rmCollapsed = lsGet(RM_COLLAPSE_KEY) === '1';
+    Array.prototype.forEach.call(document.querySelectorAll('.rm-day'), function (b) {
+      b.addEventListener('click', function () {
+        state.rmDay = Number(b.getAttribute('data-day')) === 2 ? 2 : 1;
+        lsSet(RM_DAY_KEY, String(state.rmDay));
+        renderRouteMap(true);
+      });
+    });
+    $('route-map-toggle').addEventListener('click', function () {
+      state.rmCollapsed = !state.rmCollapsed;
+      lsSet(RM_COLLAPSE_KEY, state.rmCollapsed ? '1' : '0');
+      syncRouteMapUi();
+      if (!state.rmCollapsed) renderRouteMap(true);
+    });
+    syncRouteMapUi();
 
     try {
       if (typeof firebase === 'undefined') throw new Error('firebase sdk missing');
