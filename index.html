@@ -103,6 +103,7 @@ a{color:var(--hot);}
 }
 .live-dot{width:7px; height:7px; border-radius:50%; background:#C7B3BE; display:inline-block; flex:none;}
 .live-note.on .live-dot{background:#35C759; box-shadow:0 0 0 3px rgba(53,199,89,.16);}
+.live-note.named .live-dot{display:none;}
 
 /* ---------- LAYOUT ---------- */
 .container{max-width:980px; margin:0 auto; padding:12px 14px calc(104px + env(safe-area-inset-bottom)); min-width:0;}
@@ -426,6 +427,35 @@ a{color:var(--hot);}
   transform:rotate(8deg); filter:drop-shadow(0 2px 3px rgba(255,77,148,.22));
 }
 
+/* ---------- NAME / PRESENCE / RECENT EDIT ---------- */
+.nick-btn{
+  position:absolute; left:12px; top:12px; z-index:3; max-width:42%;
+  display:inline-flex; align-items:center; gap:4px; padding:6px 11px;
+  border-radius:999px; border:2px solid var(--hot); background:#fff; color:var(--hot);
+  font-weight:800; font-size:12.5px; box-shadow:0 2px 0 var(--line); line-height:1.1;
+  white-space:nowrap; overflow:hidden;
+}
+.nick-btn .nick-who{font-size:10px; color:var(--muted); font-weight:800; flex:none;}
+.nick-btn b{font-weight:800; font-size:12.5px; overflow:hidden; text-overflow:ellipsis;}
+.nick-btn:active{transform:translateY(1px); box-shadow:none;}
+.recent-edit{
+  display:flex; align-items:center; gap:4px; flex-wrap:wrap;
+  margin:0 4px 6px; padding:7px 11px; font-size:11.5px; font-weight:700; color:var(--hot-deep);
+  background:#FFF0F6; border:1.5px dashed var(--hot2); border-radius:12px; overflow-wrap:anywhere;
+}
+.recent-edit b{font-weight:800; color:var(--hot);}
+.by-badge{
+  display:inline-flex; align-items:center; font-size:10px; font-weight:800; line-height:1.2;
+  background:#FFE3EE; border:1px solid var(--hot2); color:var(--hot-deep);
+  border-radius:999px; padding:1px 7px; white-space:nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis;
+}
+.name-kitty{
+  display:block; width:64px; height:64px; object-fit:cover; margin:0 auto 6px; border-radius:18px;
+  border:2.5px solid var(--hot2); background:#fff; box-shadow:0 3px 0 #FFD5E6;
+}
+.name-sheet h2{justify-content:center; text-align:center;}
+.name-quick-row .choice{min-width:64px; padding:9px 16px; font-size:15px;}
+
 /* ---------- WIDE ---------- */
 @media (min-width:700px){
   .tickets-grid{grid-template-columns:1fr 1fr;}
@@ -472,6 +502,9 @@ a{color:var(--hot);}
     </svg>
     <svg class="hero-deco sp1" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-sparkle" style="fill:currentColor"/></svg>
     <svg class="hero-deco sp2" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-sparkle" style="fill:currentColor"/></svg>
+    <button class="nick-btn" id="nick-btn" type="button" aria-label="내 이름 바꾸기" title="내 이름 바꾸기">
+      <span class="nick-who">나</span><b id="nick-btn-name">이름</b>
+    </button>
     <button class="refresh-btn" id="refresh-btn" type="button" aria-label="새로고침" title="새로고침">
       <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh" style="fill:currentColor"/></svg>
     </button>
@@ -505,6 +538,7 @@ a{color:var(--hot);}
       Day 1 · Day 2 일정
       <small>12.20–12.21 · 경주 1박2일</small>
     </h2>
+    <p class="recent-edit" id="recent-edit" hidden></p>
     <div class="days-grid" id="days"></div>
     <button class="ticket-hint" id="ticket-hint" type="button">
       <span class="th-emoji" aria-hidden="true">🚄</span>
@@ -602,6 +636,11 @@ a{color:var(--hot);}
   var DAY_LABEL = { 1: '12/20 (일)', 2: '12/21 (월)' };
   var TICKET_ORDER = ['chan', 'binnye'];
   var UNKNOWN_EDGE_COST = 30.0;
+  var NICK_STORAGE_KEY = 'binchaennye_nick';
+  var CLIENT_STORAGE_KEY = 'binchaennye_client_id';
+  var NICK_QUICK = ['빈', '챈', '녜'];
+  var PRESENCE_HEARTBEAT_MS = 30000;
+  var PRESENCE_STALE_MS = 90000;
 
   var state = {
     spots: {},
@@ -615,7 +654,14 @@ a{color:var(--hot);}
     mapSrc: '',
     photoSig: '',
     busy: false,
-    toastTimer: null
+    toastTimer: null,
+    nick: '',
+    clientId: '',
+    presence: {},
+    lastEdit: null,
+    connected: false,
+    presenceTimer: null,
+    presenceTick: null
   };
 
   var db = null;
@@ -735,7 +781,9 @@ a{color:var(--hot);}
       place_source: String(s.place_source || ''),
       photos: toList(s.photos).filter(isSafePhoto),
       kakao_url: safeHttpUrl(s.kakao_url),
-      naver_url: safeHttpUrl(s.naver_url)
+      naver_url: safeHttpUrl(s.naver_url),
+      updatedBy: String(s.updatedBy || '').slice(0, 20),
+      updatedAt: numOrNull(s.updatedAt)
     };
   }
 
@@ -805,6 +853,14 @@ a{color:var(--hot);}
       state.loaded.images = true;
       maybeRender();
     }, onFail);
+    root.child('presence').on('value', function (snap) {
+      state.presence = snap.val() || {};
+      renderLiveNote();
+    }, function () { /* presence 실패는 화면을 막지 않음 */ });
+    root.child('meta/lastEdit').on('value', function (snap) {
+      state.lastEdit = snap.val() || null;
+      renderRecentEdit();
+    }, function () {});
   }
 
   function seedIfEmpty() {
@@ -827,12 +883,183 @@ a{color:var(--hot);}
     }).catch(function () { /* 시드 실패해도 화면은 계속 */ });
   }
 
-  function setLiveNote(connected) {
+  /* ---------- NAME / PRESENCE / RECENT EDIT ---------- */
+  function getClientId() {
+    var cid = '';
+    try { cid = sessionStorage.getItem(CLIENT_STORAGE_KEY) || ''; } catch (e) {}
+    if (!cid || !/^[A-Za-z0-9_-]{4,40}$/.test(cid)) {
+      cid = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      try { sessionStorage.setItem(CLIENT_STORAGE_KEY, cid); } catch (e) {}
+    }
+    return cid;
+  }
+  function readSavedNick() {
+    var n = '';
+    try { n = localStorage.getItem(NICK_STORAGE_KEY) || ''; } catch (e) {}
+    return String(n).replace(/[\r\n\t]+/g, ' ').trim().slice(0, 20);
+  }
+  function saveNick(n) {
+    try { localStorage.setItem(NICK_STORAGE_KEY, n); } catch (e) {}
+  }
+  function updateNickBadge() {
+    var b = $('nick-btn-name');
+    if (b) b.textContent = state.nick || '이름';
+  }
+  function setNick(name) {
+    var n = String(name || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 20);
+    if (!n) return false;
+    state.nick = n;
+    saveNick(n);
+    updateNickBadge();
+    if (db) bindPresenceDisconnect();
+    renderLiveNote();
+    return true;
+  }
+  function requireNick() {
+    if (state.nick) return true;
+    openNameModal(true);
+    showToast('먼저 이름을 골라 주세요 🎀');
+    return false;
+  }
+  function presenceRef() {
+    return bookRef('presence/' + state.clientId);
+  }
+  function writePresence() {
+    if (!db || !state.clientId) return;
+    var ref = presenceRef();
+    if (!state.nick) { ref.remove().catch(function () {}); return; }
+    ref.set({ name: state.nick, lastSeen: Date.now() }).catch(function () {});
+  }
+  function bindPresenceDisconnect() {
+    if (!db || !state.clientId) return;
+    var ref = presenceRef();
+    if (!state.nick) { ref.remove().catch(function () {}); return; }
+    try { ref.onDisconnect().remove(); } catch (e) {}
+    writePresence();
+  }
+  function presenceNames() {
+    var now = Date.now();
+    var out = [];
+    var seen = {};
+    Object.keys(state.presence || {}).forEach(function (cid) {
+      var p = state.presence[cid] || {};
+      var n = String(p.name || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 20);
+      var t = Number(p.lastSeen) || 0;
+      if (!n) return;
+      if (t && (now - t) > PRESENCE_STALE_MS) return;
+      if (seen[n]) return;
+      seen[n] = true;
+      out.push(n);
+    });
+    out.sort(function (a, b) { return a.localeCompare(b, 'ko'); });
+    return out;
+  }
+  function renderLiveNote() {
     var note = $('live-note');
     var txt = $('live-note-text');
     if (!note || !txt) return;
-    note.classList.toggle('on', !!connected);
-    txt.textContent = connected ? '친구들과 실시간으로 함께 편집 중' : '실시간 연결 중…';
+    note.classList.toggle('on', !!state.connected);
+    if (!state.connected) { note.classList.remove('named'); txt.textContent = '실시간 연결 중…'; return; }
+    var names = presenceNames();
+    if (!names.length && state.nick) names = [state.nick];
+    note.classList.toggle('named', names.length > 0);
+    txt.textContent = names.length ? ('🟢 ' + names.join(' · ') + ' 함께 보는 중') : '친구들과 실시간으로 함께 편집 중';
+  }
+  function openNameModal(force) {
+    var current = state.nick;
+    var input = el('input', {
+      type: 'text', id: 'nick-input', value: current || '',
+      placeholder: '직접 입력 (예: 인혜)', maxlength: '20', autocomplete: 'off'
+    });
+    var quickRow = el('div', { class: 'chip-row name-quick-row' });
+    var quickBtns = {};
+    function clearQuick() {
+      Object.keys(quickBtns).forEach(function (k) { quickBtns[k].classList.remove('selected'); });
+    }
+    NICK_QUICK.forEach(function (n) {
+      var b = el('button', {
+        class: 'choice name-quick' + (current === n ? ' selected' : ''), type: 'button',
+        'data-nick': n, 'aria-label': n + '으로 이름 정하기', text: n
+      });
+      b.addEventListener('click', function () {
+        input.value = n;
+        clearQuick();
+        b.classList.add('selected');
+      });
+      quickBtns[n] = b;
+      quickRow.appendChild(b);
+    });
+    input.addEventListener('input', clearQuick);
+
+    function submit() {
+      var n = input.value.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 20);
+      if (!n) { showToast('이름을 골라 주세요 🎀'); try { input.focus(); } catch (e) {} return; }
+      setNick(n);
+      closeModal();
+      showToast('안녕, ' + n + '! 🎀');
+    }
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); submit(); }
+    });
+
+    var actions = el('div', { class: 'sheet-actions' });
+    if (!force) actions.appendChild(el('button', { class: 'btn ghost', type: 'button', on: { click: closeModal } }, '취소'));
+    actions.appendChild(el('button', { class: 'btn solid', type: 'button', id: 'nick-save', on: { click: submit } }, force ? '이 이름으로 시작하기' : '이 이름으로 바꾸기'));
+
+    var sheet = el('div', { class: 'sheet name-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': '내 이름 고르기' },
+      el('img', { class: 'name-kitty', src: 'kitty-mascot.jpg', alt: '' }),
+      el('h2', null, svgIcon('bow'), force ? '누구세요? 이름 골라 주세요' : '내 이름 바꾸기'),
+      el('p', { class: 'confirm-sub', text: '고른 이름은 이 브라우저에 기억돼요. 누가 보고·수정하는지 친구들에게 이 이름으로 보여요!' }),
+      el('div', { class: 'field' }, el('label', { text: '빈 · 챈 · 녜 — 눌러서 고르거나 아래에 직접 입력' }), quickRow),
+      el('div', { class: 'field' }, el('label', { text: '이름', for: 'nick-input' }), input),
+      actions
+    );
+    var root = $('modal-root');
+    root.textContent = '';
+    var overlay = el('div', { class: 'overlay' }, sheet);
+    if (!force) overlay.addEventListener('click', function (e) { if (e.target === overlay) closeModal(); });
+    root.appendChild(overlay);
+    setTimeout(function () { try { input.focus(); } catch (e) {} }, 60);
+  }
+
+  function lastEditObj(action, target) {
+    return {
+      by: state.nick || '',
+      action: action || '',
+      target: String(target || '').slice(0, 80),
+      at: Date.now()
+    };
+  }
+  function withLastEdit(patch, action, target) {
+    var le = lastEditObj(action, target);
+    patch['meta/lastEdit'] = le;
+    state.lastEdit = le;
+    renderRecentEdit();
+    return le;
+  }
+  function renderRecentEdit() {
+    var node = $('recent-edit');
+    if (!node) return;
+    var le = state.lastEdit;
+    if (!le && allSpots().length) {
+      var best = null;
+      allSpots().forEach(function (s) {
+        if (s.updatedBy && s.updatedAt && (!best || s.updatedAt > best.updatedAt)) best = s;
+      });
+      if (best) le = { by: best.updatedBy, action: '', target: best.name, at: best.updatedAt };
+    }
+    if (!le || !le.by) { node.hidden = true; node.textContent = ''; return; }
+    var suffix = '';
+    if (le.action === '삭제') suffix = ' 삭제';
+    else if (le.action === '이동수단') suffix = ' 이동수단 변경';
+    else if (le.action === '동선 정렬') suffix = ' 동선 정렬';
+    node.hidden = false;
+    node.textContent = '';
+    node.appendChild(el('span', { 'aria-hidden': 'true', text: '🕒' }));
+    node.appendChild(document.createTextNode(' 최근 수정: '));
+    node.appendChild(el('b', { text: String(le.by || '').slice(0, 20) }));
+    node.appendChild(document.createTextNode(' · ' + String(le.target || '').slice(0, 80) + suffix));
+    if (le.at) node.title = '최근 수정 시각: ' + new Date(Number(le.at)).toLocaleString('ko-KR');
   }
 
   /* ---------- GEO / ROUTE HELPERS ---------- */
@@ -1179,6 +1406,7 @@ a{color:var(--hot);}
     if (spot.time) meta.appendChild(el('span', { class: 'time-chip', text: '⏰ ' + spot.time }));
     if (spot.memo) meta.appendChild(el('span', { class: 'meta-text', text: spot.memo }));
     if (spot.address) meta.appendChild(el('span', { class: 'meta-text', text: '📍 ' + spot.address }));
+    if (spot.updatedBy) meta.appendChild(el('span', { class: 'by-badge', text: 'by ' + spot.updatedBy, title: '마지막으로 수정한 사람' }));
     if (meta.childNodes.length) body.appendChild(meta);
 
     if (spot.badge) {
@@ -1206,7 +1434,7 @@ a{color:var(--hot);}
     }
 
     actions.appendChild(el('button', {
-      class: 'mini-btn', type: 'button',
+      class: 'mini-btn edit-btn', type: 'button', 'aria-label': spot.name + ' 수정',
       on: { click: function () { openSpotModal(spot.day, spot); } }
     }, svgIcon('edit'), '수정'));
 
@@ -1280,13 +1508,20 @@ a{color:var(--hot);}
 
   /* ---------- ACTIONS ---------- */
   function togglePin(spot) {
+    if (!requireNick()) return;
     var next = !spot.fixed;
-    bookRef('spots/' + spot.id + '/fixed').set(next).then(function () {
+    var patch = {};
+    patch['spots/' + spot.id + '/fixed'] = next;
+    patch['spots/' + spot.id + '/updatedBy'] = state.nick;
+    patch['spots/' + spot.id + '/updatedAt'] = Date.now();
+    withLastEdit(patch, next ? '고정' : '고정 해제', spot.name);
+    bookRef().update(patch).then(function () {
       showToast(next ? '📌 고정했어요' : '고정을 풀었어요');
     }).catch(function () { showToast('변경하지 못했어요'); });
   }
 
   function moveSpot(spot, direction) {
+    if (!requireNick()) return;
     var list = spotsOfDay(spot.day);
     var idx = -1;
     for (var i = 0; i < list.length; i++) if (list[i].id === spot.id) { idx = i; break; }
@@ -1295,6 +1530,9 @@ a{color:var(--hot);}
     var tmp = list[idx]; list[idx] = list[swap]; list[swap] = tmp;
     var patch = {};
     list.forEach(function (s, i2) { patch['spots/' + s.id + '/sort'] = i2 + 1; });
+    patch['spots/' + spot.id + '/updatedBy'] = state.nick;
+    patch['spots/' + spot.id + '/updatedAt'] = Date.now();
+    withLastEdit(patch, direction === 'up' ? '위로 이동' : '아래로 이동', spot.name);
     bookRef().update(patch).then(function () {
       showToast(direction === 'up' ? '위로 옮겼어요' : '아래로 옮겼어요');
     }).catch(function () { showToast('이동하지 못했어요'); });
@@ -1302,13 +1540,17 @@ a{color:var(--hot);}
 
   function setSegmentMode(seg, mode) {
     if (!seg.has_coords) return;
+    if (!requireNick()) return;
     var a = findSpot(seg.from_id), b = findSpot(seg.to_id);
     if (!a || !b || !hasCoords(a) || !hasCoords(b)) return;
     var pa = [a.lat, a.lng], pb = [b.lat, b.lng];
     var pk = encKey(prefCacheKey(pa, pb));
     var fk = encKey(routeCacheKey(mode, pa, pb));
     var wasMissing = !state.routes[fk];
-    bookRef('prefs/' + pk).set(mode).then(function () {
+    var patch = {};
+    patch['prefs/' + pk] = mode;
+    withLastEdit(patch, '이동수단', a.name + ' → ' + b.name + ' (' + (mode === 'walk' ? '도보' : '택시') + ')');
+    bookRef().update(patch).then(function () {
       if (wasMissing) {
         var est = estimateRoute(mode, pa, pb);
         inflightRoutes[fk] = Date.now();
@@ -1404,7 +1646,14 @@ a{color:var(--hot);}
     var result = computeOptimize(rows);
     if (!result.changed) return Promise.resolve({ changed: false, incomplete: incomplete });
     var patch = {};
-    result.order.forEach(function (id, i) { patch['spots/' + id + '/sort'] = i + 1; });
+    result.order.forEach(function (id, i) {
+      patch['spots/' + id + '/sort'] = i + 1;
+      if (state.nick) {
+        patch['spots/' + id + '/updatedBy'] = state.nick;
+        patch['spots/' + id + '/updatedAt'] = Date.now();
+      }
+    });
+    withLastEdit(patch, '동선 정렬', 'Day ' + dayNum + ' 동선');
     return bookRef().update(patch).then(function () {
       return { changed: true, incomplete: incomplete };
     });
@@ -1412,6 +1661,7 @@ a{color:var(--hot);}
 
   function optimizeDay(dayNum, btn) {
     if (state.busy) return;
+    if (!requireNick()) return;
     state.busy = true;
     var oldText = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = '계산 중…'; }
@@ -1429,6 +1679,7 @@ a{color:var(--hot);}
 
   function optimizeAll(btn) {
     if (state.busy) return;
+    if (!requireNick()) return;
     state.busy = true;
     var oldText = btn.textContent;
     btn.disabled = true;
@@ -1449,8 +1700,11 @@ a{color:var(--hot);}
   }
 
   /* ---------- GEOCODE (OpenStreetMap Nominatim) ---------- */
-  function geocodePlace(name) {
-    var q = name.indexOf('경주') >= 0 ? name : (name + ' 경주');
+  function sleepMs(ms) {
+    return new Promise(function (res) { setTimeout(res, ms); });
+  }
+
+  function nominatimSearch(q) {
     var url = 'https://nominatim.openstreetmap.org/search?format=json&limit=1&accept-language=ko&countrycodes=kr&q=' + encodeURIComponent(q);
     return fetch(url, { headers: { 'Accept': 'application/json' } }).then(function (res) {
       if (!res.ok) throw new Error('geocode failed');
@@ -1462,13 +1716,55 @@ a{color:var(--hot);}
       if (!isFinite(lat) || !isFinite(lng)) return null;
       var addr = String(it.display_name || '').slice(0, 160);
       return { lat: lat, lng: lng, address: addr };
-    }).catch(function () { return null; });
+    });
   }
 
-  function placeFieldsForGeo(name, geo) {
+  /* 주소에서 '도로명+번지' 단위만 뽑기 (예: '경북 경주시 포석로1092번길 4 1층 2호' → '포석로1092번길 4') */
+  function roadUnitOf(address) {
+    var m = String(address || '').match(/([가-힣A-Za-z]+(?:대로|로|길)\s?\d+(?:번길|길)?\s?\d+(?:-\d+)?)/);
+    return m ? m[1].replace(/\s+/g, ' ').trim() : '';
+  }
+
+  function geocodePlace(name, address) {
+    var addr = String(address || '').replace(/\s+/g, ' ').trim();
+    var nm = String(name || '').replace(/\s+/g, ' ').trim();
+    var candidates = [];
+    function add(q) {
+      q = String(q || '').replace(/\s+/g, ' ').trim();
+      if (!q || candidates.indexOf(q) >= 0) return;
+      candidates.push(q);
+    }
+    if (addr) {
+      add(addr);
+      if (addr.indexOf('경주') < 0) add(addr + ' 경주');
+      var unit = roadUnitOf(addr);
+      if (unit) add(unit.indexOf('경주') >= 0 ? unit : unit + ' 경주');
+      if (nm) add(nm.indexOf('경주') >= 0 ? nm : nm + ' 경주');
+    } else if (nm) {
+      add(nm.indexOf('경주') >= 0 ? nm : nm + ' 경주');
+    }
+
+    var idx = 0;
+    function tryNext() {
+      if (idx >= candidates.length) return Promise.resolve(null);
+      var q = candidates[idx++];
+      return nominatimSearch(q).then(function (got) {
+        if (got) return got;
+        if (idx >= candidates.length) return null;
+        return sleepMs(400).then(tryNext);
+      }).catch(function () {
+        if (idx >= candidates.length) return null;
+        return sleepMs(400).then(tryNext);
+      });
+    }
+    return tryNext();
+  }
+
+  function placeFieldsForGeo(name, geo, addressInput) {
+    var typedAddr = String(addressInput || '').replace(/\s+/g, ' ').trim().slice(0, 160);
     if (geo) {
       return {
-        lat: geo.lat, lng: geo.lng, address: geo.address,
+        lat: geo.lat, lng: geo.lng, address: typedAddr || geo.address,
         maps_url: 'https://maps.google.com/?q=' + geo.lat + ',' + geo.lng,
         place_name: name, place_category: '', place_hours: '', place_source: 'OpenStreetMap',
         kakao_url: 'https://map.kakao.com/link/map/' + encodeURIComponent(name) + ',' + geo.lat + ',' + geo.lng,
@@ -1476,7 +1772,7 @@ a{color:var(--hot);}
       };
     }
     return {
-      lat: null, lng: null, address: '', maps_url: '',
+      lat: null, lng: null, address: typedAddr, maps_url: '',
       place_name: name, place_category: '', place_hours: '', place_source: '',
       kakao_url: 'https://map.kakao.com/link/search/' + encodeURIComponent(name + ' 경주'),
       naver_url: 'https://map.naver.com/v5/search/' + encodeURIComponent(name + ' 경주')
@@ -1484,20 +1780,24 @@ a{color:var(--hot);}
   }
 
   function saveNewSpot(payload) {
-    return geocodePlace(payload.name).then(function (geo) {
+    return geocodePlace(payload.name, payload.address).then(function (geo) {
       var id = 's' + Date.now().toString(36) + Math.floor(Math.random() * 46656).toString(36);
       var maxSort = 0;
       spotsOfDay(payload.day).forEach(function (s) { if (s.sort > maxSort) maxSort = s.sort; });
-      var pf = placeFieldsForGeo(payload.name, geo);
+      var pf = placeFieldsForGeo(payload.name, geo, payload.address);
       var spot = {
         id: id, day: payload.day, sort: maxSort + 1,
         name: payload.name, category: payload.category, time: payload.time, memo: payload.memo,
         fixed: !!payload.fixed, badge: '',
         lat: pf.lat, lng: pf.lng, address: pf.address, maps_url: pf.maps_url,
         place_name: pf.place_name, place_category: pf.place_category, place_hours: pf.place_hours, place_source: pf.place_source,
-        kakao_url: pf.kakao_url, naver_url: pf.naver_url
+        kakao_url: pf.kakao_url, naver_url: pf.naver_url,
+        updatedBy: state.nick || '', updatedAt: Date.now()
       };
-      return bookRef('spots/' + id).set(spot).then(function () { return !!geo; });
+      var patch = {};
+      patch['spots/' + id] = spot;
+      withLastEdit(patch, '추가', payload.name);
+      return bookRef().update(patch).then(function () { return !!geo; });
     });
   }
 
@@ -1505,17 +1805,41 @@ a{color:var(--hot);}
     var cur = findSpot(id);
     if (!cur) return Promise.reject(new Error('장소를 찾을 수 없어요'));
     var nameChanged = payload.name !== cur.name;
-    return (nameChanged ? geocodePlace(payload.name) : Promise.resolve(null)).then(function (geo) {
+    var addrChanged = (payload.address || '') !== (cur.address || '');
+    var needGeo = nameChanged || addrChanged;
+    return (needGeo ? geocodePlace(payload.name, payload.address) : Promise.resolve(null)).then(function (geo) {
       var patch = {};
       patch['spots/' + id + '/name'] = payload.name;
       patch['spots/' + id + '/category'] = payload.category;
       patch['spots/' + id + '/time'] = payload.time;
       patch['spots/' + id + '/memo'] = payload.memo;
       patch['spots/' + id + '/fixed'] = !!payload.fixed;
-      if (nameChanged) {
-        var pf = placeFieldsForGeo(payload.name, geo);
-        Object.keys(pf).forEach(function (k) { patch['spots/' + id + '/' + k] = pf[k]; });
-        patch['spots/' + id + '/photos'] = null;
+      patch['spots/' + id + '/updatedBy'] = state.nick || '';
+      patch['spots/' + id + '/updatedAt'] = Date.now();
+      var geoFound;
+      if (needGeo) {
+        if (geo) {
+          geoFound = true;
+          var pf = placeFieldsForGeo(payload.name, geo, payload.address);
+          Object.keys(pf).forEach(function (k) { patch['spots/' + id + '/' + k] = pf[k]; });
+        } else {
+          geoFound = false;
+          if (nameChanged) {
+            // 이름이 바뀌었는데 새 위치를 못 찾으면 예전 장소의 좌표는 지운다
+            var typed = String(payload.address || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+            patch['spots/' + id + '/lat'] = null;
+            patch['spots/' + id + '/lng'] = null;
+            patch['spots/' + id + '/address'] = typed;
+            patch['spots/' + id + '/maps_url'] = '';
+            patch['spots/' + id + '/place_source'] = '';
+            patch['spots/' + id + '/kakao_url'] = 'https://map.kakao.com/link/search/' + encodeURIComponent(payload.name + ' 경주');
+            patch['spots/' + id + '/naver_url'] = 'https://map.naver.com/v5/search/' + encodeURIComponent(payload.name + ' 경주');
+          } else if (addrChanged) {
+            // 주소만 바꿨는데 못 찾았으면 입력한 주소만 남기고 기존 좌표는 유지
+            patch['spots/' + id + '/address'] = String(payload.address || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+          }
+        }
+        if (nameChanged) patch['spots/' + id + '/photos'] = null;
       }
       if (payload.day !== cur.day) {
         var maxSort = 0;
@@ -1525,8 +1849,9 @@ a{color:var(--hot);}
         var others = spotsOfDay(cur.day).filter(function (s) { return s.id !== cur.id; });
         others.forEach(function (s, i) { patch['spots/' + s.id + '/sort'] = i + 1; });
       }
+      withLastEdit(patch, '수정', payload.name);
       return bookRef().update(patch).then(function () {
-        return nameChanged ? (geo ? true : false) : undefined;
+        return needGeo ? geoFound : undefined;
       });
     });
   }
@@ -1538,6 +1863,7 @@ a{color:var(--hot);}
     patch['spots/' + id] = null;
     var others = spotsOfDay(cur.day).filter(function (s) { return s.id !== cur.id; });
     others.forEach(function (s, i) { patch['spots/' + s.id + '/sort'] = i + 1; });
+    withLastEdit(patch, '삭제', cur.name);
     return bookRef().update(patch);
   }
 
@@ -1602,16 +1928,18 @@ a{color:var(--hot);}
   }
 
   function openSpotModal(day, spot) {
+    if (!requireNick()) return;
     var isEdit = !!spot;
     var form = {
       day: spot ? spot.day : day,
       category: spot ? spot.category : '관광',
       fixed: spot ? !!spot.fixed : false
     };
-    var nameInput = el('input', { type: 'text', value: spot ? spot.name : '', placeholder: '예: 황리단길, 경주 순두부집', maxlength: '80', autocomplete: 'off' });
+    var nameInput = el('input', { type: 'text', id: 'spot-name-input', value: spot ? spot.name : '', placeholder: '예: 황리단길, 경주 순두부집', maxlength: '80', autocomplete: 'off' });
+    var addressInput = el('input', { type: 'text', id: 'spot-address-input', value: spot ? (spot.address || '') : '', placeholder: '예: 경북 경주시 포석로1092번길 4', maxlength: '120', autocomplete: 'off' });
     var timeInput = el('input', { type: 'text', value: spot ? spot.time : '', placeholder: '예: 12:30 / 점심', maxlength: '40', autocomplete: 'off' });
     var memoInput = el('textarea', { placeholder: '예: 식당명 추후 추가, 예약 12시', maxlength: '200', rows: '2' });
-    memoInput.value = spot ? (spot.memo || '') : '';
+    memoInput.value = spot ? (spot.memo || '') : ''; 
 
     var catRow = el('div', { class: 'chip-row' });
     ['식사', '관광', '숙소', '이동'].forEach(function (c) {
@@ -1639,13 +1967,15 @@ a{color:var(--hot);}
     fixedBox.checked = form.fixed;
     fixedBox.addEventListener('change', function () { form.fixed = fixedBox.checked; });
 
-    var saveBtn = el('button', { class: 'btn solid', type: 'button' }, '저장');
+    var saveBtn = el('button', { class: 'btn solid', type: 'button', id: 'spot-save' }, '저장');
     saveBtn.addEventListener('click', function () {
       var name = nameInput.value.trim();
       if (!name) { showToast('장소 이름을 입력해 주세요'); nameInput.focus(); return; }
+      if (!state.nick) { showToast('먼저 이름을 골라 주세요 🎀'); return; }
       var payload = {
         day: form.day,
         name: name,
+        address: addressInput.value.replace(/\s+/g, ' ').trim().slice(0, 120),
         category: form.category,
         time: timeInput.value.trim(),
         memo: memoInput.value.trim(),
@@ -1656,7 +1986,7 @@ a{color:var(--hot);}
       var req = isEdit ? saveEditSpot(spot.id, payload) : saveNewSpot(payload);
       req.then(function (geoFound) {
         closeModal();
-        if (geoFound === false) showToast('저장했어요 · 장소 위치는 찾지 못했어요');
+        if (geoFound === false) showToast('저장했어요 · 주소/장소 위치는 찾지 못했어요');
         else showToast(isEdit ? '일정을 수정했어요 🎀' : '일정을 추가했어요 🎀');
       }).catch(function (err) {
         showToast((err && err.message) || '저장하지 못했어요');
@@ -1670,11 +2000,13 @@ a{color:var(--hot);}
     var sheet = el('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true' },
       el('h2', null, svgIcon(isEdit ? 'edit' : 'plus'), isEdit ? '일정 수정' : '일정 추가'),
       el('div', { class: 'field' }, el('label', { text: '장소명' }), nameInput),
-      el('p', { class: 'form-hint', text: '장소명을 저장하면 지도 위치(좌표)를 자동으로 찾아요. 못 찾아도 카카오·네이버 지도 검색으로 열 수 있어요.' }),
+      el('p', { class: 'form-hint', text: '저장하면 지도 위치(좌표)를 자동으로 찾아요.' }),
+      el('div', { class: 'field' }, el('label', { text: '주소 (선택)' }), addressInput),
+      el('p', { class: 'form-hint', text: '예: 경북 경주시 포석로1092번길 4 · 상호명 검색이 안 되면 주소를 넣어 주세요. 주소로 찾으면 지도 핀과 도보·택시 이동시간이 바로 계산돼요.' }),
       el('div', { class: 'field' }, el('label', { text: '카테고리' }), catRow),
       el('div', { class: 'field' }, el('label', { text: '날짜' }), dayRow),
       el('div', { class: 'field' }, el('label', { text: '시간' }), timeInput),
-      el('div', { class: 'field' }, el('label', { text: '메모' }), memoInput),
+      el('div', { class: 'field' }, el('label', { text: '메모 / 영업시간' }), memoInput),
       el('div', { class: 'field' },
         el('label', { class: 'fixed-row' }, fixedBox, '📌 고정 위치로 두기 (최적 동선에서 기준점으로 유지)')
       ),
@@ -1861,6 +2193,7 @@ a{color:var(--hot);}
     renderTickets();
     renderDays();
     renderMap();
+    renderRecentEdit();
   }
 
   var renderQueued = false;
@@ -1896,6 +2229,11 @@ a{color:var(--hot);}
     });
     $('quick-optimize').addEventListener('click', function () { optimizeAll(this); });
 
+    state.clientId = getClientId();
+    state.nick = readSavedNick();
+    updateNickBadge();
+    $('nick-btn').addEventListener('click', function () { openNameModal(false); });
+
     try {
       if (typeof firebase === 'undefined') throw new Error('firebase sdk missing');
       if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
@@ -1907,9 +2245,19 @@ a{color:var(--hot);}
 
     attachListeners();
     seedIfEmpty();
-    db.ref('.info/connected').on('value', function (snap) { setLiveNote(!!snap.val()); });
+    db.ref('.info/connected').on('value', function (snap) {
+      state.connected = !!snap.val();
+      if (state.connected) bindPresenceDisconnect();
+      renderLiveNote();
+    });
+    if (state.nick) bindPresenceDisconnect();
+    state.presenceTimer = setInterval(function () {
+      if (db && state.nick) writePresence();
+    }, PRESENCE_HEARTBEAT_MS);
+    state.presenceTick = setInterval(renderLiveNote, 15000);
 
     renderAll();
+    if (!state.nick) setTimeout(function () { if (!state.nick) openNameModal(true); }, 40);
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
